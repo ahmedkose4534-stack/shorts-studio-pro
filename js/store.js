@@ -22,7 +22,7 @@ export function loadState() {
     if (!raw) return defaultState();
     const s = JSON.parse(raw);
     if (!Array.isArray(s.projects)) return defaultState();
-    s.projects = s.projects.map((p) => ({ ...newProject(), ...p, audio: { ...newProject().audio, ...p.audio }, subtitles: { ...newProject().subtitles, ...p.subtitles } }));
+    s.projects = s.projects.map((p) => ({ ...newProject(), ...p, audio: { ...newProject().audio, ...p.audio }, subtitles: { ...newProject().subtitles, ...p.subtitles }, quality: { ...newProject().quality, ...p.quality } }));
     s.calendar ||= [];
     s.credits ||= { dailyLimit: 100, entries: [], costPerClip: 20 };
     s.settings ||= { tab: 'proje' };

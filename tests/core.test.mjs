@@ -141,3 +141,33 @@ test('yedek', () => {
   assert.equal(r.state.projects.length, 1);
   assert.throws(() => core.readBackup({ foo: 1 }), /yedeği değil/);
 });
+
+test('görsel kalite hesabı (ChatGPT 1024×1536 ve büyük fotoğraf)', () => {
+  // ChatGPT portre görseli 1080×1920 için büyütülmek zorunda
+  const small = core.imageQualityInfo(1024, 1536, 1080, 1920, 'zoom-in', 1);
+  assert.ok(small.cover > 1.2 && small.cover < 1.3, `cover ${small.cover}`);
+  assert.equal(small.ok, false);
+  // 3024×4032 iPhone fotoğrafı yeterli
+  const big = core.imageQualityInfo(3024, 4032, 1080, 1920, 'zoom-in', 1);
+  assert.equal(big.ok, true);
+  assert.ok(core.maxCameraScale('zoom-in', 1) > 1.17 && core.maxCameraScale('none', 1) === 1);
+});
+
+test('netlik koruması yakınlaşmayı sınırlar ama yeterli görsellere dokunmaz', () => {
+  // Büyük görselde şiddet aynen korunur
+  assert.equal(core.effectiveIntensity('zoom-in', 1, 3024, 4032, 1080, 1920, true), 1);
+  // Kaynakta 1.3 kat pay varsa, en büyük ölçek 1.3'ü geçmeyecek şekilde düşürülür
+  const k = core.effectiveIntensity('zoom-in', 2, 1404, 2496, 1080, 1920, true);
+  assert.ok(k < 2 && core.maxCameraScale('zoom-in', k) <= 1.3 + 1e-6, `k=${k}`);
+  // Hiç pay yoksa alt sınır (hafif hareket) kalır
+  assert.equal(core.effectiveIntensity('zoom-in', 1, 1024, 1536, 1080, 1920, true), 0.25);
+  // Koruma kapalıysa dokunulmaz
+  assert.equal(core.effectiveIntensity('zoom-in', 1, 1024, 1536, 1080, 1920, false), 1);
+});
+
+test('dışa aktarma ön ayarları ve bit hızı', () => {
+  assert.deepEqual([core.EXPORT_PRESETS[1080].w, core.EXPORT_PRESETS[1080].h], [1080, 1920]);
+  assert.deepEqual([core.EXPORT_PRESETS[720].w, core.EXPORT_PRESETS[720].h], [720, 1280]);
+  for (const b of core.EXPORT_PRESETS[1080].bitrates) assert.ok(b >= 12 && b <= 16);
+  assert.ok(Math.abs(core.measuredMbps(14e6 / 8 * 30, 30) - 14) < 1e-9);
+});
