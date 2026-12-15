@@ -1,12 +1,12 @@
 {
   "name": "shorts-studio-pro",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "iPhone Safari için ücretsiz YouTube Shorts üretim stüdyosu (GitHub Pages).",
   "scripts": {
     "start": "python3 -m http.server 8080",
-    "test": "node --test tests/core.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/imageproc.test.mjs",
     "test:e2e": "node tests/e2e.mjs"
   }
 }

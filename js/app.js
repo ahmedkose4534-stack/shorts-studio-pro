@@ -6,6 +6,7 @@ import {
   effectiveIntensity,
 } from './core.js';
 import * as store from './store.js';
+import { SHARPEN_LEVELS } from './imageproc.js';
 import { Player, detectCapabilities, exportVideo, newAudioContext, releaseCanvas } from './render.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -420,8 +421,14 @@ function viewEdit() {
       </select></div>
       <div><label>&nbsp;</label><span class="small muted" id="previewRes"></span></div>
     </div>
+    <div class="grid2" style="margin-top:8px">
+      <div><label>Netleştirme (görseller)</label><select data-p="quality.sharpen">
+        ${Object.entries(SHARPEN_LEVELS).map(([k, v]) => `<option value="${k}" ${k === (p.quality?.sharpen || 'light') ? 'selected' : ''}>${v.label}</option>`).join('')}
+      </select></div>
+      <div><label>&nbsp;</label><span class="small muted" id="prepStatus"></span></div>
+    </div>
     <label style="margin-top:8px"><input type="checkbox" data-p="quality.limitZoom" data-type="bool" data-live="1" ${p.quality?.limitZoom !== false ? 'checked' : ''}> Netlik koruması: düşük çözünürlüklü görsellerde yakınlaşmayı sınırla</label>
-    <p class="muted small" style="margin-top:4px">Önizleme kalitesi yalnızca ekrandaki görüntüyü etkiler; dışa aktarma her zaman aşağıda seçtiğiniz çözünürlükte, orijinal medyadan yapılır. Medyası olmayan sahneler yer tutucu kartla gösterilir.</p>
+    <p class="muted small" style="margin-top:4px">Netleştirme cihazda, orijinal dosyaya dokunmadan uygulanır; önizlemede ve dışa aktarmada aynıdır (videolara uygulanmaz). Önizleme kalitesi yalnızca ekrandaki görüntüyü etkiler; dışa aktarma her zaman aşağıda seçtiğiniz çözünürlükte, orijinal medyadan yapılır. Medyası olmayan sahneler yer tutucu kartla gösterilir.</p>
   </div>
 
   <div class="card">
@@ -535,15 +542,25 @@ async function initPlayer() {
   if (pr) pr.textContent = `${canvas.width} × ${canvas.height} px`;
   const scrub = $('#scrub');
   const lbl = $('#timeLbl');
-  player = new Player(canvas, p, (t) => {
+  const pl = new Player(canvas, p, (t) => {
+    if (player !== pl) return;
     scrub.value = t;
-    lbl.textContent = `${formatTime(t)} / ${formatTime(player.duration)}`;
+    lbl.textContent = `${formatTime(t)} / ${formatTime(pl.duration)}`;
     const btn = $('#playBtn');
-    if (btn) btn.textContent = player.playing ? '⏸ Duraklat' : '▶︎ Oynat';
+    if (btn) btn.textContent = pl.playing ? '⏸ Duraklat' : '▶︎ Oynat';
   });
-  await player.load();
-  scrub.addEventListener('input', () => player.seek(parseFloat(scrub.value)));
-  $$('#timeline [data-seek]').forEach((el) => el.addEventListener('click', () => player.seek(parseFloat(el.dataset.seek) + 0.01)));
+  player = pl;
+  const ps = $('#prepStatus');
+  const hasImages = p.scenes.some((s) => s.mediaType === 'image');
+  if (ps && hasImages) ps.textContent = '⏳ Görseller hazırlanıyor…';
+  const t0 = performance.now();
+  await pl.load();
+  // Yükleme sürerken görünüm yenilendiyse bu oynatıcı artık kullanılmıyor
+  if (player !== pl) { pl.destroy(); return; }
+  if (ps && hasImages) ps.textContent = `✓ Hazır (${((performance.now() - t0) / 1000).toFixed(1)} sn)`;
+  canvas.dataset.ready = '1';
+  scrub.addEventListener('input', () => pl.seek(parseFloat(scrub.value)));
+  $$('#timeline [data-seek]').forEach((el) => el.addEventListener('click', () => pl.seek(parseFloat(el.dataset.seek) + 0.01)));
 }
 function refreshPreview() {
   if (!player) return;
@@ -812,6 +829,13 @@ view.addEventListener('input', (e) => {
   if (el.dataset.p) {
     if (el.dataset.type === 'number' && !Number.isFinite(val)) return;
     setPath(p, el.dataset.p, val);
+    // Görsellerin yeniden hazırlanması gereken ayarlar: oynatıcıyı yeniden yükle
+    if (el.dataset.p === 'quality.sharpen' || el.dataset.p === 'quality.limitZoom') {
+      if (el.dataset.p === 'quality.limitZoom') p.scenes.forEach(fillMediaInfo);
+      save(true);
+      if ($('#previewCanvas')) render();
+      return;
+    }
     if (el.dataset.p === 'title') renderProjectSelect();
     const c = $(`[data-counter="${el.dataset.p}"]`);
     if (c) { const max = +el.dataset.count; c.textContent = `${el.value.length}/${max}`; c.classList.toggle('bad', el.value.length > max); }

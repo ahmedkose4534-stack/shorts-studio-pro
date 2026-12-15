@@ -22,6 +22,7 @@ Bütün veriler cihazınızda saklanır: projeler `localStorage`'da, videolar, g
 | 12 | JSON yedek alma ve geri yükleme (isteğe bağlı medya dahil) | ✅ |
 | — | Tarayıcıda MP4 dışa aktarma (Canvas + MediaRecorder), 720p / 1080p, 30 FPS, 1080p için 12–16 Mbps hedef | ✅ Chromium'da test edildi; iPhone'da dışa aktarma sonucu kullanıcı testiyle doğrulanmalı |
 | — | Görsel kalitesi: orijinal dosya saklama, çözünürlük/boyut gösterimi, netlik koruması, ayrı önizleme kalitesi (v1.1) | ✅ |
+| — | Cihaz üzerinde netleştirme: Kapalı / Hafif (varsayılan) / Orta / Yüksek, Lanczos-3 yeniden örnekleme, Web Worker (v1.2) | ✅ |
 
 Video dışa aktarma yöntemlerinin değerlendirmesi: [docs/VIDEO-EXPORT-ARASTIRMA.md](docs/VIDEO-EXPORT-ARASTIRMA.md)
 

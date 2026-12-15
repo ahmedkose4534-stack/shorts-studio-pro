@@ -1,7 +1,7 @@
 // Shorts Studio Pro — saf (DOM içermeyen) iş mantığı.
 // Bu dosya hem tarayıcıda hem de Node testlerinde çalışır.
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 export const CAMERA_MOVES = {
   none: 'Sabit',
@@ -111,7 +111,7 @@ export function newProject(partial = {}) {
       videoAudio: false,
     },
     subtitles: { enabled: true, maxWords: 4, position: 0.72, fontSize: 64, uppercase: false },
-    quality: { limitZoom: true },
+    quality: { limitZoom: true, sharpen: 'light' },
     status: 'taslak',
     ...partial,
   };

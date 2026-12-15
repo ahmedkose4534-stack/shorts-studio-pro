@@ -81,3 +81,25 @@ Hazırlanan görseller ve canvas'lar iş bitince sıfır boyuta indirilerek heme
 Kare çizimi hedef FPS ile sınırlıdır (60 Hz ekranda 30 FPS). Örnek projede tahmini görüntü belleği 1080p'de ~40 MB'tır.
 Dışa aktarma ekranı bu tahmini gösterir ve 350 MB üstünde 720p önerir.
 Bilinen sınır: 48 MP gibi çok büyük fotoğrafların ilk çözülmesi tek seferlik yüksek bellek (~190 MB) kullanır.
+
+## v1.2 — Cihaz üzerinde netleştirme filtresi
+
+Seçenekler: Kapalı, **Hafif (varsayılan)**, Orta, Yüksek. Yalnızca görsellere uygulanır; videolara uygulanmaz,
+çünkü her karede yapmak iPhone'da gerçek zamanlı kaydı bozacak kadar ağırdır.
+
+İşlem hattı (`js/imageproc.js`, ücretsiz ve tamamen cihazda):
+
+1. **Yeniden örnekleme:** Görsel, çıkış için gereken boyuta (kapak ölçeği × kamera hareketi payı, en fazla ×2 ve 4,5 MP)
+   **Lanczos-3** ile bir kez getirilir. Büyütmede halka (ringing) bozulmasını önlemek için her değer en yakın iki kaynak
+   pikselin aralığına sıkıştırılır. Çok büyük kaynaklar önce tarayıcıda yarılanır (bellek için).
+2. **Netleştirme:** Yalnızca parlaklık kanalında unsharp mask uygulanır, böylece renk saçaklanması olmaz.
+   Yumuşak eşik, ±1,5 düzeyin altındaki gren ve sıkıştırma gürültüsünü güçlendirmez.
+   Hale sınırlayıcı sonucu 3×3 komşuluğun aralığından en fazla 3 / 6 / 10 düzey taşırır; bu, beyaz/siyah haleleri
+   ve aşırı keskinleştirmeyi engeller.
+3. **Performans:** İşlem bir **Web Worker**'da, görsel başına yalnızca bir kez yapılır; her karede tekrarlanmaz.
+   Sonuç önbelleğe alınır (en fazla 160 MB, dışa aktarmadan önce ve sonra boşaltılır). Görseller sırayla işlenir.
+   Ölçüm (Chromium, 941×1672 kaynak): önizleme için ~0,16 sn, 1080p için ~0,32 sn. İşlem sırasında arayüz 60 FPS'te kaldı
+   (en uzun kare aralığı 17 ms). Worker çalışmazsa aynı işlem ana iş parçacığında yapılır.
+
+Orijinal dosya hiçbir zaman değiştirilmez; otomatik test, netleştirme sonrasında saklanan dosyanın SHA-256 değerinin
+aynı kaldığını doğrular. Netleştirme ayrıntı eklemez, yalnızca var olan kenarları belirginleştirir.

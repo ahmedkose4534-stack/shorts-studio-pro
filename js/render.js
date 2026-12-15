@@ -1,6 +1,7 @@
 // Canvas tabanlı sahne birleştirici, önizleme ve dışa aktarma.
 import { sceneAtTime, cameraTransform, coverRect, buildCaptionCues, cueAtTime, totalDuration, maxCameraScale, effectiveIntensity } from './core.js';
 import { mediaURL, getMedia } from './store.js';
+import { resampleLanczos, unsharpMask, DEFAULT_SHARPEN } from './imageproc.js';
 
 const HUES = [218, 265, 150, 25, 330, 190];
 
@@ -16,37 +17,138 @@ export function releaseCanvas(c) {
   if (c && c.width !== undefined) { c.width = 0; c.height = 0; }
 }
 
+// ---------- Görsel hazırlama: yüksek kaliteli yeniden örnekleme + netleştirme ----------
+const MAX_UPSCALE = 2.0;          // kaynağı en fazla 2 kat büyüt
+const MAX_PREP_PIXELS = 4_500_000; // hazırlanan görsel başına üst sınır (~18 MB RGBA) — iPhone belleği için
+const CACHE_LIMIT_BYTES = 160 * 1024 * 1024;
+const imageCache = new Map(); // anahtar -> { canvas, w, h, bytes }
+let cacheBytes = 0;
+
+export function clearImageCache() {
+  for (const v of imageCache.values()) releaseCanvas(v.canvas);
+  imageCache.clear();
+  cacheBytes = 0;
+}
+function cachePut(key, val) {
+  imageCache.set(key, val);
+  cacheBytes += val.bytes;
+  for (const [k, v] of imageCache) {
+    if (cacheBytes <= CACHE_LIMIT_BYTES || k === key) break;
+    releaseCanvas(v.canvas);
+    imageCache.delete(k);
+    cacheBytes -= v.bytes;
+  }
+}
+
+let worker = null;
+let workerBroken = false;
+let jobSeq = 0;
+const pending = new Map();
+function getWorker() {
+  if (worker || workerBroken || typeof Worker === 'undefined') return worker;
+  try {
+    worker = new Worker(new URL('./imageworker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => {
+      const job = pending.get(e.data.id);
+      if (!job) return;
+      pending.delete(e.data.id);
+      if (e.data.error) job.reject(new Error(e.data.error));
+      else job.resolve({ width: e.data.width, height: e.data.height, data: new Uint8ClampedArray(e.data.buffer) });
+    };
+    worker.onerror = () => {
+      workerBroken = true;
+      for (const j of pending.values()) j.reject(new Error('worker'));
+      pending.clear();
+      try { worker.terminate(); } catch (_) {}
+      worker = null;
+    };
+  } catch (_) {
+    workerBroken = true;
+    worker = null;
+  }
+  return worker;
+}
+function processInline(img, tw, th, level) {
+  let out = img;
+  if (tw !== img.width || th !== img.height) out = resampleLanczos(out, tw, th);
+  if (level && level !== 'off') out = unsharpMask(out, level);
+  return out;
+}
+/** Piksel işlemeyi arka planda yapar; worker yoksa/çalışmazsa ana iş parçacığında yapar. */
+export async function processPixels(img, tw, th, level) {
+  const w = getWorker();
+  if (!w) return processInline(img, tw, th, level);
+  const copy = new Uint8ClampedArray(img.data); // yedek için asıl veri korunur
+  try {
+    return await new Promise((resolve, reject) => {
+      const id = ++jobSeq;
+      pending.set(id, { resolve, reject });
+      w.postMessage({ id, width: img.width, height: img.height, buffer: copy.buffer, tw, th, level }, [copy.buffer]);
+    });
+  } catch (_) {
+    return processInline(img, tw, th, level);
+  }
+}
+
+/** Hazırlanacak boyutu hesaplar (saf fonksiyon). */
+export function prepTarget(sw, sh, outW, outH, maxScale) {
+  const cover = Math.max(outW / sw, outH / sh);
+  let f = Math.min(MAX_UPSCALE, cover * Math.max(1, maxScale));
+  let tw = Math.max(1, Math.round(sw * f));
+  let th = Math.max(1, Math.round(sh * f));
+  if (tw * th > MAX_PREP_PIXELS) {
+    const k = Math.sqrt(MAX_PREP_PIXELS / (tw * th));
+    tw = Math.round(tw * k); th = Math.round(th * k); f *= k;
+  }
+  return { tw, th, factor: f };
+}
+
 /**
- * Büyük görseli, çıkış için gereken boyuta yüksek kaliteyle bir kez küçültür (adım adım yarılayarak).
- * Kaynak zaten gerekenden küçükse orijinal kullanılır: hiçbir zaman gereksiz küçültme veya JPEG sıkıştırması yapılmaz.
- * Bu hem titremeyi/kırçılları azaltır hem de iPhone'da her karede dev görseli ölçekleme maliyetini ve belleği düşürür.
+ * Görseli çıkış boyutuna göre bir kez hazırlar:
+ * 1) Çok büyük kaynaklar önce tarayıcıda yarılanarak küçültülür (bellek için),
+ * 2) son boyuta Lanczos-3 ile yeniden örneklenir (büyütmede halka bastırmalı),
+ * 3) seçilen seviyede netleştirilir (yalnızca parlaklık, eşikli, hale sınırlı).
+ * Orijinal dosya ve orijinal görüntü verisi değiştirilmez; sonuç yeni bir canvas'tır.
  */
-export function prepareImage(img, outW, outH, maxScale) {
+export async function prepareImageHQ(img, { outW, outH, maxScale = 1, level = DEFAULT_SHARPEN, key = '' } = {}) {
   const sw = img.naturalWidth || img.width;
   const sh = img.naturalHeight || img.height;
-  const cover = Math.max(outW / sw, outH / sh);
-  const need = Math.min(1, cover * maxScale * 1.05); // kaynak üzerinde gereken oran
-  if (need >= 0.95) return { el: img, w: sw, h: sh, prepared: false };
-  let tw = Math.round(sw * need);
-  let th = Math.round(sh * need);
+  const { tw, th, factor } = prepTarget(sw, sh, outW, outH, maxScale);
+  if ((!level || level === 'off') && Math.abs(factor - 1) < 0.04) return { el: img, w: sw, h: sh, prepared: false, cached: false };
+  const cacheKey = key ? `${key}|${tw}x${th}|${level}` : '';
+  if (cacheKey && imageCache.has(cacheKey)) {
+    const c = imageCache.get(cacheKey);
+    imageCache.delete(cacheKey); imageCache.set(cacheKey, c); // LRU
+    return { el: c.canvas, w: c.w, h: c.h, prepared: true, cached: true };
+  }
+  // 1) büyük kaynakları yarılayarak indir (yalnızca hedef boyutun en az 2 katıysa)
   let src = img, cw = sw, ch = sh, tmp = null;
-  while (cw / 2 >= tw * 1.0001 && ch / 2 >= th) {
-    const nw = Math.round(cw / 2), nh = Math.round(ch / 2);
-    const c = makeCanvas(nw, nh);
+  while (cw / 2 >= tw && ch / 2 >= th) {
+    const c = makeCanvas(Math.round(cw / 2), Math.round(ch / 2));
     const x = c.getContext('2d');
     x.imageSmoothingEnabled = true;
     x.imageSmoothingQuality = 'high';
-    x.drawImage(src, 0, 0, nw, nh);
+    x.drawImage(src, 0, 0, c.width, c.height);
     if (tmp) releaseCanvas(tmp);
-    tmp = c; src = c; cw = nw; ch = nh;
+    tmp = c; src = c; cw = c.width; ch = c.height;
   }
-  const out = makeCanvas(tw, th);
-  const ox = out.getContext('2d');
-  ox.imageSmoothingEnabled = true;
-  ox.imageSmoothingQuality = 'high';
-  ox.drawImage(src, 0, 0, tw, th);
+  // 2) piksel verisini al
+  let pixels;
+  if (src === img) {
+    const c = makeCanvas(sw, sh);
+    c.getContext('2d').drawImage(img, 0, 0);
+    pixels = c.getContext('2d').getImageData(0, 0, sw, sh);
+    releaseCanvas(c);
+  } else {
+    pixels = src.getContext('2d').getImageData(0, 0, cw, ch);
+  }
   if (tmp) releaseCanvas(tmp);
-  return { el: out, w: tw, h: th, prepared: true };
+  // 3) yeniden örnekle + netleştir
+  const res = await processPixels({ width: pixels.width, height: pixels.height, data: pixels.data }, tw, th, level);
+  const out = makeCanvas(res.width, res.height);
+  out.getContext('2d').putImageData(new ImageData(res.data, res.width, res.height), 0, 0);
+  if (cacheKey) cachePut(cacheKey, { canvas: out, w: res.width, h: res.height, bytes: res.width * res.height * 4 });
+  return { el: out, w: res.width, h: res.height, prepared: true, cached: !!cacheKey };
 }
 
 /** Tarayıcının video dışa aktarma yeteneklerini algılar (hiçbir şeyi varsaymaz). */
@@ -191,6 +293,9 @@ export class Composer {
 
   async load() {
     this.setProject(this.project);
+    // Görseller sırayla işlenir (iPhone'da bellek tepe değerini düşük tutar)
+    let chain = Promise.resolve();
+    const seq = (fn) => (chain = chain.then(fn, fn));
     const jobs = this.project.scenes.map(async (s) => {
       if (!s.mediaId) return;
       const url = await mediaURL(s.mediaId);
@@ -212,21 +317,42 @@ export class Composer {
           v.load();
         });
         v.addEventListener('seeked', () => this.onNeedRedraw && this.onNeedRedraw());
+        if (this.destroyed) { v.removeAttribute('src'); v.load(); return; }
         this.media.set(s.id, { type: 'video', el: v });
       } else {
+        await seq(() => this.loadImage(s, url));
+      }
+    });
+    await Promise.all(jobs);
+    await chain;
+  }
+
+  async loadImage(s, url) {
+    {
+      {
         const img = new Image();
         img.decoding = 'async';
         img.src = url;
         try { await img.decode(); } catch (_) { await new Promise((r) => { img.onload = r; img.onerror = r; }); }
         const srcW = img.naturalWidth, srcH = img.naturalHeight;
         if (!srcW || !srcH) return;
-        const maxScale = Math.max(maxCameraScale(s.camera, Math.max(1, s.cameraIntensity ?? 1)), maxCameraScale('zoom-in', 2)) ;
-        const prep = prepareImage(img, this.canvas.width, this.canvas.height, Math.min(maxScale, this.maxPrepScale));
+        const W = this.canvas.width, H = this.canvas.height;
+        const limit = this.project.quality?.limitZoom !== false;
+        const k = effectiveIntensity(s.camera, s.cameraIntensity ?? 1, srcW, srcH, W, H, limit);
+        const maxScale = Math.min(maxCameraScale(s.camera, k), this.maxPrepScale);
+        const level = this.project.quality?.sharpen || DEFAULT_SHARPEN;
+        let prep;
+        try {
+          prep = await prepareImageHQ(img, { outW: W, outH: H, maxScale, level, key: s.mediaId });
+        } catch (e) {
+          console.warn('Görsel hazırlanamadı, orijinal kullanılıyor', e);
+          prep = { el: img, w: srcW, h: srcH, prepared: false, cached: false };
+        }
         if (prep.prepared) img.removeAttribute('src');
-        this.media.set(s.id, { type: 'image', el: prep.el, srcW, srcH, w: prep.w, h: prep.h, prepared: prep.prepared });
+        if (this.destroyed) { if (prep.prepared && !prep.cached) releaseCanvas(prep.el); return; }
+        this.media.set(s.id, { type: 'image', el: prep.el, srcW, srcH, w: prep.w, h: prep.h, prepared: prep.prepared, cached: prep.cached });
       }
-    });
-    await Promise.all(jobs);
+    }
   }
 
   /** Yaklaşık görüntü belleği (bayt): canvas + hazırlanmış görseller + video kareleri. */
@@ -431,9 +557,10 @@ export class Composer {
   }
 
   destroy() {
+    this.destroyed = true;
     for (const m of this.media.values()) {
       if (m.type === 'video') { try { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); } catch (_) {} }
-      else if (m.prepared) releaseCanvas(m.el);
+      else if (m.prepared && !m.cached) releaseCanvas(m.el);
       else { try { m.el.removeAttribute('src'); } catch (_) {} }
     }
     this.media.clear();
@@ -521,6 +648,7 @@ export async function exportVideo(project, { canvas, audioCtx, width = 1080, hei
   const mimeType = caps.mediaRecorderMimes[0] || '';
   canvas.width = width;
   canvas.height = height;
+  clearImageCache(); // önizleme kopyalarını bellekten at
   const composer = new Composer(canvas, project, { maxPrepScale: 1.4 });
   await composer.load();
   onReady({ memory: composer.memoryEstimate(), mimeType });
@@ -587,6 +715,7 @@ export async function exportVideo(project, { canvas, audioCtx, width = 1080, hei
   mixer?.stop();
   vStream.getTracks().forEach((tr) => tr.stop());
   composer.destroy();
+  clearImageCache(); // dışa aktarma boyutundaki kopyaları bırak
   if (aborted) throw new Error('Dışa aktarma iptal edildi.');
   const type = (rec.mimeType || mimeType || 'video/webm').split(';')[0];
   const blob = new Blob(chunks, { type });
