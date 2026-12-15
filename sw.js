@@ -1,7 +1,7 @@
 // Çevrimdışı kullanım için basit servis çalışanı (stale-while-revalidate).
-const CACHE = 'ssp-v1.1.0';
+const CACHE = 'ssp-v1.2.0';
 const SHELL = [
-  './', 'index.html', 'css/app.css', 'js/app.js', 'js/core.js', 'js/store.js', 'js/render.js',
+  './', 'index.html', 'css/app.css', 'js/app.js', 'js/core.js', 'js/store.js', 'js/render.js', 'js/imageproc.js', 'js/imageworker.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 self.addEventListener('install', (e) => {

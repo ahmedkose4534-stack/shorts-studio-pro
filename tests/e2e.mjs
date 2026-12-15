@@ -173,7 +173,7 @@ await step('Seslendirme ve müzik yükleme', async () => {
 });
 
 await step('Önizleme: canvas çiziyor, oynat/ilerlet', async () => {
-  await page.waitForSelector('#previewCanvas');
+  await page.waitForSelector('#previewCanvas[data-ready="1"]', { timeout: 30000 });
   await page.waitForTimeout(800);
   const lum = () => page.evaluate(() => {
     const c = document.querySelector('#previewCanvas');
@@ -224,6 +224,40 @@ await step('Önizleme kalitesi dışa aktarmadan ayrı', async () => {
   await page.selectOption('#previewQuality', 'standart');
   await page.waitForFunction(() => document.querySelector('#previewCanvas')?.width !== 360);
   return `standart ${std} (ekran 393pt × DPR 2), tam ${full}, hızlı 360x640`;
+});
+
+await step('Netleştirme filtresi: varsayılan Hafif, önizlemede etkili, orijinal dosya değişmiyor', async () => {
+  const def = await page.evaluate(() => window.__ssp.project().quality.sharpen);
+  assert(def === 'light', `varsayılan ${def}`);
+  const measure = async (level) => {
+    await page.selectOption('select[data-p="quality.sharpen"]', level);
+    await page.waitForSelector('#previewCanvas[data-ready="1"]', { timeout: 30000 });
+    await page.fill('#scrub', '17');
+    await page.dispatchEvent('#scrub', 'input');
+    await page.waitForTimeout(250);
+    return page.evaluate(() => {
+      const c = document.querySelector('#previewCanvas');
+      const x = c.getContext('2d');
+      const d = x.getImageData(0, Math.round(c.height * 0.45), c.width, Math.round(c.height * 0.2)).data;
+      const w = c.width; let s = 0, n = 0;
+      for (let i = 0; i + 4 < d.length; i += 4) { if ((i / 4) % w === w - 1) continue; const v = d[i] - d[i + 4]; s += v * v; n++; }
+      return { e: Math.sqrt(s / n), status: document.querySelector('#prepStatus').textContent };
+    });
+  };
+  const off = await measure('off');
+  const light = await measure('light');
+  const high = await measure('high');
+  assert(off.e < light.e && light.e < high.e, `kenar gücü off=${off.e} light=${light.e} high=${high.e}`);
+  await shot('03b-netlestirme');
+  await measure('light');
+  // orijinal dosya hâlâ bayt bayt aynı
+  const b64 = await page.evaluate(async () => {
+    const s = window.__ssp.project().scenes.find((x) => x.mediaName === 'chatgpt-1024x1536.png');
+    const m = await window.__ssp.store.getMedia(s.mediaId);
+    return btoa(Array.from(new Uint8Array(m.data)).map((b) => String.fromCharCode(b)).join(''));
+  });
+  assert(sha(Buffer.from(b64, 'base64')) === sha(fs.readFileSync(gptPng)), 'orijinal değişmiş');
+  return `kenar gücü: kapalı ${off.e.toFixed(2)} → hafif ${light.e.toFixed(2)} → yüksek ${high.e.toFixed(2)} · ${light.status} · orijinal SHA-256 aynı`;
 });
 
 async function exportAt(res, bitrate) {
