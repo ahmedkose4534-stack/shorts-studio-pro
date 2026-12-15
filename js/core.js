@@ -1,7 +1,7 @@
 // Shorts Studio Pro — saf (DOM içermeyen) iş mantığı.
 // Bu dosya hem tarayıcıda hem de Node testlerinde çalışır.
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 export const CAMERA_MOVES = {
   none: 'Sabit',
@@ -111,6 +111,7 @@ export function newProject(partial = {}) {
       videoAudio: false,
     },
     subtitles: { enabled: true, maxWords: 4, position: 0.72, fontSize: 64, uppercase: false },
+    quality: { limitZoom: true },
     status: 'taslak',
     ...partial,
   };
@@ -237,6 +238,55 @@ export function cameraTransform(move, p, intensity = 1) {
     case 'pan-down': return { scale: 1 + pan * 2.2, dx: 0, dy: -pan * (1 - 2 * e) };
     default: return { scale: 1, dx: 0, dy: 0 };
   }
+}
+
+/** Kamera hareketinin ulaşacağı en büyük ölçek. */
+export function maxCameraScale(move, intensity = 1) {
+  if (!move || move === 'none') return 1;
+  let m = 1;
+  for (const p of [0, 0.5, 1]) m = Math.max(m, cameraTransform(move, p, intensity).scale);
+  return m;
+}
+
+/** Dışa aktarma ön ayarları (gerçek piksel boyutları ve hedef bit hızları, Mbps). */
+export const EXPORT_PRESETS = {
+  720: { w: 720, h: 1280, label: '720p (720 × 1280)', bitrates: [6, 8, 10], defaultBitrate: 8 },
+  1080: { w: 1080, h: 1920, label: '1080p (1080 × 1920)', bitrates: [12, 14, 16], defaultBitrate: 14 },
+};
+
+/**
+ * Görselin belirli bir çıkış boyutu için yeterli olup olmadığını hesaplar.
+ * upscale > 1 ise kaynak pikseller büyütülür (bulanıklık riski).
+ */
+export function imageQualityInfo(srcW, srcH, outW = 1080, outH = 1920, move = 'zoom-in', intensity = 1) {
+  if (!srcW || !srcH) return null;
+  const cover = Math.max(outW / srcW, outH / srcH);
+  const upscale = cover * maxCameraScale(move, intensity);
+  return { cover, upscale, ok: upscale <= 1.05, level: upscale <= 1.05 ? 'ok' : upscale <= 1.3 ? 'warn' : 'bad' };
+}
+
+/**
+ * Netlik koruması: kaynak çözünürlüğü yetmiyorsa kamera şiddetini, görüntü büyütülmeyecek
+ * (veya en az büyütülecek) seviyeye düşürür. Hareketin tamamen kaybolmaması için alt sınır vardır.
+ */
+export function effectiveIntensity(move, intensity, srcW, srcH, outW, outH, limit = true, floor = 0.25) {
+  const k = Number(intensity ?? 1);
+  if (!limit || !srcW || !srcH || !move || move === 'none') return k;
+  const cover = Math.max(outW / srcW, outH / srcH);
+  const allowedScale = 1 / cover; // kaynak piksel / çıkış pikseli
+  if (maxCameraScale(move, k) <= allowedScale) return k;
+  // ikili arama: maxCameraScale(move, x) <= allowedScale olan en büyük x
+  let lo = 0, hi = k;
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2;
+    if (maxCameraScale(move, mid) <= allowedScale) lo = mid; else hi = mid;
+  }
+  return Math.max(Math.min(floor, k), lo);
+}
+
+/** Ölçülen video bit hızı (Mbps). */
+export function measuredMbps(bytes, seconds) {
+  return seconds > 0 ? (bytes * 8) / seconds / 1e6 : 0;
 }
 
 /** Görseli kareyi dolduracak şekilde (cover) yerleştirir. */

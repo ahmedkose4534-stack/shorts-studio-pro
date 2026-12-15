@@ -55,3 +55,29 @@ Sonuç: iPhone + GitHub Pages için uygun değil; kullanılmadı.
 `speechSynthesis` (tarayıcı TTS) iPhone'da konuşabilir, fakat çıktısı Web Audio'ya yönlendirilemez,
 dolayısıyla **videoya kaydedilemez**. Uygulamada TTS yalnızca dinleme amaçlıdır. Videoya eklemek için
 anlatım mikrofonla kaydedilir (`getUserMedia` + `MediaRecorder`, ücretsiz) veya hazır bir ses dosyası yüklenir.
+
+## v1.1 — Görüntü kalitesi
+
+Gerçek iPhone'da bildirilen "yüklenen görsel bulanıklaşıyor" sorununun nedenleri ve çözümleri:
+
+| Neden | Çözüm |
+|---|---|
+| Önizleme canvas'ı sabit 540×960 idi; iPhone 15'in 3× ekranında büyütülerek gösteriliyordu | Önizleme kalitesi ayrı bir ayar oldu: Hızlı (360×640), Standart (ekran netliği), Tam (1080×1920). Dışa aktarma her zaman seçilen çözünürlükte yapılır |
+| ChatGPT portre görselleri 1024×1536'dır; 1080×1920'yi doldurmak için ×1,25 büyütme gerekir, Ken Burns yakınlaşması bunu ×1,48'e çıkarıyordu | "Netlik koruması": kaynak yetmediğinde yakınlaşma, görüntüyü büyütmeyecek seviyeye düşürülür (hafif hareket kalır). Sahne kartında gerçek büyütme oranı gösterilir |
+| Büyük görseller her karede tek adımda küçültülüyordu (kırçıl/titreme, yüksek işlemci yükü) | Görsel bir kez, adım adım yarılayarak ve `imageSmoothingQuality = 'high'` ile gereken boyuta hazırlanır. Kaynak zaten küçükse dokunulmaz |
+| 1080p için 8 Mbps hedefleniyordu | 1080p: 12/14/16 Mbps (varsayılan 14), 720p: 6/8/10 Mbps. 30 FPS (24 isteğe bağlı) |
+
+Depolama: Yüklenen dosya hiçbir yeniden kodlama veya JPEG sıkıştırması olmadan, orijinal baytlarıyla IndexedDB'de saklanır.
+Otomatik test bunu SHA-256 ile doğrular. Not: iOS fotoğraf arşivinden seçimde HEIC fotoğrafları Safari JPEG'e dönüştürebilir.
+Bu tarayıcıya gelmeden önce olur. Uygulama, tarayıcıya gerçekten ulaşan çözünürlüğü ve dosya boyutunu sahne kartında gösterir.
+PNG görseller (ChatGPT) değişmeden gelir.
+
+Bit hızı notu: `videoBitsPerSecond` kodlayıcıya bir hedeftir. Otomatik testte (Chromium, yazılımsal VP9) 14 Mbps hedefle,
+ağırlıkla durağan sahnelerde ortalama ~7 Mbps ölçüldü. iPhone'un donanım H.264 kodlayıcısının gerçek değeri cihazda
+ölçülmelidir; uygulama dışa aktarmadan sonra gerçek ortalama bit hızını ve dosyadan okunan çözünürlüğü gösterir.
+
+Bellek (iPhone Safari): Dışa aktarmadan önce önizleme oynatıcısı tamamen kapatılır, böylece medyanın iki kopyası aynı anda bellekte tutulmaz.
+Hazırlanan görseller ve canvas'lar iş bitince sıfır boyuta indirilerek hemen serbest bırakılır.
+Kare çizimi hedef FPS ile sınırlıdır (60 Hz ekranda 30 FPS). Örnek projede tahmini görüntü belleği 1080p'de ~40 MB'tır.
+Dışa aktarma ekranı bu tahmini gösterir ve 350 MB üstünde 720p önerir.
+Bilinen sınır: 48 MP gibi çok büyük fotoğrafların ilk çözülmesi tek seferlik yüksek bellek (~190 MB) kullanır.

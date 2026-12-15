@@ -2,10 +2,11 @@ import {
   APP_VERSION, CAMERA_MOVES, CAL_STATUSES, CHATGPT_INSTRUCTIONS, newProject, newScene, parseScenario, sampleProject,
   totalDuration, sceneStarts, moveItem, buildFlowPrompt, buildCaptionCues, buildSRT, formatSrtTime, generateCalendar,
   toISODate, addDays, validateYouTube, buildYouTubeText, normalizeHashtags, creditSummary, creditHistory, makeBackup,
-  readBackup, formatTime, escapeHTML as h, slugify, uid, DEFAULT_IDEAS,
+  readBackup, formatTime, escapeHTML as h, slugify, uid, DEFAULT_IDEAS, EXPORT_PRESETS, imageQualityInfo, measuredMbps,
+  effectiveIntensity,
 } from './core.js';
 import * as store from './store.js';
-import { Player, detectCapabilities, exportVideo, newAudioContext } from './render.js';
+import { Player, detectCapabilities, exportVideo, newAudioContext, releaseCanvas } from './render.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -145,13 +146,81 @@ async function loadThumbs() {
   for (const el of $$('[data-thumb]')) {
     const id = el.dataset.thumb;
     const type = el.dataset.type;
+    const sid = el.dataset.sid;
     const url = await store.mediaURL(id);
     if (!url) { el.outerHTML = '<div class="thumb empty">Medya bulunamadı</div>'; continue; }
-    if (type === 'video') {
-      el.outerHTML = `<video class="thumb" src="${url}#t=0.1" muted playsinline preload="metadata"></video>`;
-    } else {
-      el.outerHTML = `<img class="thumb" src="${url}" alt="">`;
+    const holder = document.createElement('div');
+    holder.innerHTML = type === 'video'
+      ? `<video class="thumb" src="${url}#t=0.1" muted playsinline preload="metadata"></video>`
+      : `<img class="thumb" src="${url}" alt="" decoding="async">`;
+    const media = holder.firstElementChild;
+    el.replaceWith(media);
+    const s = project().scenes.find((x) => x.id === sid);
+    if (!s) continue;
+    // Eski projelerde çözünürlük/boyut bilgisi yoksa bir kez hesaplanıp kaydedilir (medya değiştirilmez).
+    if (!s.mediaWidth || !s.mediaSize) {
+      const onDims = async () => {
+        const w = type === 'video' ? media.videoWidth : media.naturalWidth;
+        const hgt = type === 'video' ? media.videoHeight : media.naturalHeight;
+        if (!w) return;
+        const meta = (await store.listMediaMeta()).find((m) => m.id === id);
+        Object.assign(s, { mediaWidth: w, mediaHeight: hgt, mediaSize: meta?.size || s.mediaSize || 0, mediaMime: meta?.type || s.mediaMime || '' });
+        save();
+        fillMediaInfo(s);
+      };
+      if (type === 'video') media.addEventListener('loadedmetadata', onDims, { once: true });
+      else if (media.complete && media.naturalWidth) onDims(); else media.addEventListener('load', onDims, { once: true });
     }
+    fillMediaInfo(s);
+  }
+}
+
+function mediaInfoHTML(s) {
+  if (!s.mediaId) return '';
+  const parts = [];
+  if (s.mediaWidth) parts.push(`<b>${s.mediaWidth} × ${s.mediaHeight}</b> px`);
+  if (s.mediaSize) parts.push(fmtBytes(s.mediaSize));
+  if (s.mediaMime) parts.push(h(s.mediaMime.replace('image/', '').replace('video/', '').toUpperCase()));
+  if (!parts.length) return '<span class="muted">Çözünürlük okunuyor…</span>';
+  let q = '';
+  if (s.mediaWidth) {
+    const info = imageQualityInfo(s.mediaWidth, s.mediaHeight, 1080, 1920, s.mediaType === 'image' ? s.camera : 'none', s.cameraIntensity ?? 1);
+    if (s.mediaType === 'image') {
+      const limited = project().quality?.limitZoom !== false;
+      const k = effectiveIntensity(s.camera, s.cameraIntensity ?? 1, s.mediaWidth, s.mediaHeight, 1080, 1920, limited);
+      const eff = imageQualityInfo(s.mediaWidth, s.mediaHeight, 1080, 1920, s.camera, k);
+      if (eff.ok) q = `<span class="pill ok">1080p için yeterli${limited && k < (s.cameraIntensity ?? 1) - 0.01 ? ' (netlik koruması açık)' : ''}</span>`;
+      else q = `<span class="pill ${eff.level === 'warn' ? 'warn' : 'bad'}">1080p'de ×${eff.upscale.toFixed(2)} büyütülecek</span>`;
+    } else {
+      q = info.cover <= 1.01 ? '<span class="pill ok">1080p için yeterli</span>' : `<span class="pill warn">${s.mediaHeight}p kaynak, 1080p'de ×${info.cover.toFixed(2)} büyütülür</span>`;
+    }
+  }
+  return `${parts.join(' · ')} ${q}`;
+}
+function fillMediaInfo(s) {
+  const el = $(`[data-mediainfo="${s.id}"]`);
+  if (el) el.innerHTML = mediaInfoHTML(s);
+}
+
+async function readMediaDims(file, type) {
+  const url = URL.createObjectURL(file);
+  try {
+    if (type === 'video') {
+      const v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = url;
+      await new Promise((r) => { v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 6000); });
+      const d = { w: v.videoWidth, h: v.videoHeight };
+      v.removeAttribute('src'); v.load();
+      return d;
+    }
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); } catch (_) { await new Promise((r) => { img.onload = r; img.onerror = r; }); }
+    const d = { w: img.naturalWidth, h: img.naturalHeight };
+    img.removeAttribute('src');
+    return d;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -289,7 +358,7 @@ function sceneCard(s, i, p) {
       </div>
     </div>
     <div class="row" style="align-items:flex-start;flex-wrap:nowrap">
-      ${s.mediaId ? `<div class="thumb" data-thumb="${s.mediaId}" data-type="${s.mediaType}"></div>` : '<div class="thumb empty">Medya yok</div>'}
+      ${s.mediaId ? `<div class="thumb" data-thumb="${s.mediaId}" data-type="${s.mediaType}" data-sid="${s.id}"></div>` : '<div class="thumb empty">Medya yok</div>'}
       <div style="flex:1;min-width:0">
         <label>Başlık</label><input type="text" data-s="title" value="${h(s.title)}">
         <div class="grid2">
@@ -302,6 +371,7 @@ function sceneCard(s, i, p) {
       <label class="btn sm blue" style="margin:0">⬆️ Video / görsel yükle<input type="file" accept="video/*,image/*" class="sr-only" data-action-change="media-upload" data-sid="${s.id}"></label>
       ${s.mediaId ? `<span class="small muted">${h(s.mediaName || '')}</span><button class="btn sm ghost danger" data-action="media-remove" data-sid="${s.id}">Kaldır</button>` : ''}
     </div>
+    ${s.mediaId ? `<div class="small" style="margin-top:6px" data-mediainfo="${s.id}">${mediaInfoHTML(s)}</div>` : ''}
     ${s.mediaType === 'video' ? `<label>Videonun başlangıç noktası (sn)</label><input type="number" step="0.1" min="0" data-s="videoStart" data-type="number" value="${s.videoStart || 0}">` : ''}
     <label>Anlatım (seslendirme metni)</label>
     <textarea data-s="narration" rows="3">${h(s.narration)}</textarea>
@@ -332,10 +402,11 @@ function viewEdit() {
   const caps = detectCapabilities();
   const cues = buildCaptionCues(p.scenes, { maxWords: sub.maxWords });
   const colors = ['#3b6cff', '#8f4dff', '#18a874', '#e2742b', '#d43d7c', '#1aa3b8'];
+  const exp = exportSettings();
   return `
   <h1>✂️ Kurgu ve Önizleme</h1>
   <div class="card">
-    <div class="player"><canvas id="previewCanvas" width="540" height="960"></canvas></div>
+    <div class="player"><canvas id="previewCanvas" width="360" height="640"></canvas></div>
     <div class="timeline" id="timeline">${p.scenes.map((s, i) => `<div style="flex:${s.duration};background:${colors[i % colors.length]}" data-seek="${sceneStarts(p.scenes)[i]}">${i + 1}</div>`).join('')}</div>
     <input type="range" id="scrub" min="0" max="${dur}" step="0.01" value="0" aria-label="Zaman">
     <div class="row" style="justify-content:space-between">
@@ -343,7 +414,14 @@ function viewEdit() {
       <span id="timeLbl" class="muted">0:00.0 / ${formatTime(dur)}</span>
       <button class="btn sm" data-action="reload-player">↻ Yenile</button>
     </div>
-    <p class="muted small" style="margin-top:8px">Medyası olmayan sahneler yer tutucu kartla gösterilir. Önizleme, dışa aktarılacak videonun aynısıdır.</p>
+    <div class="grid2" style="margin-top:8px">
+      <div><label>Önizleme kalitesi</label><select id="previewQuality">
+        ${Object.entries(PREVIEW_QUALITY).map(([k, v]) => `<option value="${k}" ${k === (state.settings.previewQuality || 'standart') ? 'selected' : ''}>${v.label}</option>`).join('')}
+      </select></div>
+      <div><label>&nbsp;</label><span class="small muted" id="previewRes"></span></div>
+    </div>
+    <label style="margin-top:8px"><input type="checkbox" data-p="quality.limitZoom" data-type="bool" data-live="1" ${p.quality?.limitZoom !== false ? 'checked' : ''}> Netlik koruması: düşük çözünürlüklü görsellerde yakınlaşmayı sınırla</label>
+    <p class="muted small" style="margin-top:4px">Önizleme kalitesi yalnızca ekrandaki görüntüyü etkiler; dışa aktarma her zaman aşağıda seçtiğiniz çözünürlükte, orijinal medyadan yapılır. Medyası olmayan sahneler yer tutucu kartla gösterilir.</p>
   </div>
 
   <div class="card">
@@ -410,10 +488,12 @@ function viewEdit() {
   <div class="card">
     <h2>📤 Dışa aktar (${caps.mp4Recording ? 'MP4' : caps.mediaRecorder ? 'WebM' : 'desteklenmiyor'})</h2>
     ${exportCapsNote(caps)}
-    <div class="grid2">
-      <div><label>Çözünürlük</label><select id="expRes"><option value="1080">1080×1920 (Full HD)</option><option value="720">720×1280 (hızlı)</option></select></div>
-      <div><label>Kare hızı</label><select id="expFps"><option>30</option><option>24</option></select></div>
+    <div class="grid3">
+      <div><label>Çözünürlük</label><select id="expRes">${Object.entries(EXPORT_PRESETS).reverse().map(([k, v]) => `<option value="${k}" ${String(k) === String(exp.res) ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
+      <div><label>Kare hızı</label><select id="expFps">${[30, 24].map((f) => `<option value="${f}" ${f === exp.fps ? 'selected' : ''}>${f} FPS</option>`).join('')}</select></div>
+      <div><label>Bit hızı</label><select id="expBitrate">${EXPORT_PRESETS[exp.res].bitrates.map((b) => `<option value="${b}" ${b === exp.bitrate ? 'selected' : ''}>${b} Mbps</option>`).join('')}</select></div>
     </div>
+    <p class="small muted" style="margin-top:6px">Tahmini dosya boyutu: ~${Math.round((exp.bitrate * dur) / 8 + 1)} MB. Bit hızı bir hedeftir; tarayıcı kodlayıcısı sahne içeriğine göre daha düşük kullanabilir. Gerçek değer video oluşunca gösterilir.</p>
     <button class="btn primary block" style="margin-top:10px" data-action="export" ${caps.mediaRecorder && caps.canvasCaptureStream ? '' : 'disabled'}>🎬 Videoyu oluştur (${dur.toFixed(1)} sn)</button>
     <p class="muted small" style="margin-top:6px">Kayıt gerçek zamanlı yapılır: ${dur.toFixed(0)} saniyelik video yaklaşık ${Math.ceil(dur + 3)} saniye sürer. Bu sırada ekranı kilitlemeyin ve uygulamadan çıkmayın.</p>
   </div>`;
@@ -424,10 +504,35 @@ function exportCapsNote(caps) {
   return `<div class="warnbox">Bu tarayıcı yalnızca WebM kaydedebiliyor (<code>${h(caps.mediaRecorderMimes[0] || '?')}</code>). iPhone Safari MP4 üretir; YouTube WebM dosyalarını da kabul eder.</div>`;
 }
 
+const PREVIEW_QUALITY = {
+  hizli: { label: 'Hızlı (360 × 640)', w: 360 },
+  standart: { label: 'Standart (ekran netliği)', w: 0 },
+  tam: { label: 'Tam (1080 × 1920)', w: 1080 },
+};
+function previewWidth() {
+  const q = PREVIEW_QUALITY[state.settings.previewQuality || 'standart'] || PREVIEW_QUALITY.standart;
+  if (q.w) return q.w;
+  const css = Math.min(320, view.clientWidth - 30 || 320);
+  return Math.min(1080, Math.round((css * Math.min(window.devicePixelRatio || 1, 3)) / 2) * 2);
+}
+function exportSettings() {
+  const e = state.settings.export || {};
+  const res = EXPORT_PRESETS[e.res] ? Number(e.res) : 1080;
+  const preset = EXPORT_PRESETS[res];
+  const bitrate = preset.bitrates.includes(e.bitrate) ? e.bitrate : preset.defaultBitrate;
+  const fps = [24, 30].includes(e.fps) ? e.fps : 30;
+  return { res, fps, bitrate };
+}
+
 async function initPlayer() {
   const canvas = $('#previewCanvas');
   if (!canvas) return;
   const p = project();
+  const pw = previewWidth();
+  canvas.width = pw;
+  canvas.height = Math.round((pw * 16) / 9);
+  const pr = $('#previewRes');
+  if (pr) pr.textContent = `${canvas.width} × ${canvas.height} px`;
   const scrub = $('#scrub');
   const lbl = $('#timeLbl');
   player = new Player(canvas, p, (t) => {
@@ -453,44 +558,62 @@ async function runExport() {
   // iOS: ses bağlamı dokunuş anında oluşturulmalı
   const audioCtx = newAudioContext();
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-  if (player) player.pause();
-  const res = parseInt($('#expRes').value, 10) || 1080;
-  const fps = parseInt($('#expFps').value, 10) || 30;
-  const W = res === 720 ? 720 : 1080;
-  const H = res === 720 ? 1280 : 1920;
+  // Önizleme oynatıcısını tamamen kapat: iPhone'da medyanın iki kopyası aynı anda bellekte durmasın.
+  if (player) { player.destroy(); player = null; }
+  const { res, fps, bitrate } = exportSettings();
+  const W = EXPORT_PRESETS[res].w;
+  const H = EXPORT_PRESETS[res].h;
   openModal(`<h2>🎬 Video oluşturuluyor…</h2>
     <div class="player"><canvas id="exportCanvas" width="${W}" height="${H}" style="width:min(60vw,220px)"></canvas></div>
     <div class="progress" style="margin-top:10px"><i id="expBar"></i></div>
     <p id="expLbl" class="muted small" style="margin-top:6px">Hazırlanıyor…</p>
+    <p class="small muted">${W} × ${H} · ${fps} FPS · hedef ${bitrate} Mbps</p>
+    <p id="expMem" class="small muted"></p>
     <p class="warnbox">Ekranı kilitlemeyin ve Safari'den çıkmayın.</p>
     <button class="btn block" data-action="export-cancel">İptal</button>`);
   const ctrl = new AbortController();
   window.__exportCtrl = ctrl;
+  window.__exporting = true;
   let wakeLock = null;
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (_) {}
   try {
     const out = await exportVideo(p, {
-      canvas: $('#exportCanvas'), audioCtx, fps, bitrate: W === 1080 ? 8_000_000 : 5_000_000, signal: ctrl.signal,
+      canvas: $('#exportCanvas'), audioCtx, width: W, height: H, fps, bitrate: bitrate * 1_000_000, signal: ctrl.signal,
+      onReady: ({ memory }) => {
+        const mb = memory / 1048576;
+        const el = $('#expMem');
+        if (el) el.innerHTML = `Tahmini görüntü belleği: ~${Math.round(mb)} MB ${mb > 350 ? '<span class="pill warn">yüksek: sorun olursa 720p deneyin</span>' : '<span class="pill ok">iPhone için uygun</span>'}`;
+      },
       onProgress: (f, t) => { $('#expBar').style.width = `${Math.round(f * 100)}%`; $('#expLbl').textContent = `${formatTime(t)} / ${formatTime(totalDuration(p.scenes))} kaydediliyor`; },
     });
-    const name = `${slugify(p.title)}.${out.ext}`;
+    releaseCanvas($('#exportCanvas'));
+    const name = `${slugify(p.title)}-${res}p.${out.ext}`;
     const url = URL.createObjectURL(out.blob);
-    window.__lastExport = { blob: out.blob, name, mimeType: out.mimeType };
+    // Gerçek çözünürlüğü dosyanın kendisinden oku
+    const probe = document.createElement('video');
+    probe.muted = true; probe.playsInline = true; probe.preload = 'metadata'; probe.src = url;
+    await new Promise((r) => { probe.onloadedmetadata = r; probe.onerror = r; setTimeout(r, 5000); });
+    const real = { w: probe.videoWidth, h: probe.videoHeight };
+    const mbps = measuredMbps(out.blob.size, out.duration);
+    window.__lastExport = { blob: out.blob, name, mimeType: out.mimeType, width: real.w, height: real.h, mbps, fps: out.fps };
+    const resOk = real.w === W && real.h === H;
     openModal(`<h2>✅ Video hazır</h2>
       <video src="${url}" controls playsinline style="width:100%;max-height:55dvh;border-radius:12px;background:#000"></video>
-      <p class="small muted">${h(out.mimeType)} · ${fmtBytes(out.blob.size)} · ${out.duration.toFixed(1)} sn</p>
+      <p class="small"><b>${real.w || '?'} × ${real.h || '?'}</b> ${resOk ? '<span class="pill ok">istenen çözünürlük</span>' : `<span class="pill warn">istenen: ${W} × ${H}</span>`}</p>
+      <p class="small muted">${h(out.mimeType)} · ${fmtBytes(out.blob.size)} · ${out.duration.toFixed(1)} sn · ${out.fps} FPS · ortalama ${mbps.toFixed(1)} Mbps (hedef ${out.targetBitrate / 1e6})</p>
       ${out.ext !== 'mp4' ? '<div class="warnbox">Bu tarayıcı MP4 yerine WebM üretti. iPhone Safari MP4 üretir.</div>' : ''}
       <div class="row">
         <button class="btn primary grow" data-action="export-share">📲 Paylaş / Fotoğraflara kaydet</button>
         <button class="btn grow" data-action="export-download">⬇️ İndir</button>
       </div>
-      <button class="btn ghost block" style="margin-top:8px" data-action="modal-close">Kapat</button>`);
+      <button class="btn ghost block" style="margin-top:8px" data-action="modal-close-reload">Kapat</button>`);
     p.status = 'kurgu-tamam';
     save();
   } catch (e) {
     console.error(e);
-    openModal(`<h2>Dışa aktarma tamamlanamadı</h2><p>${h(e.message || String(e))}</p><button class="btn block" data-action="modal-close">Kapat</button>`);
+    openModal(`<h2>Dışa aktarma tamamlanamadı</h2><p>${h(e.message || String(e))}</p><button class="btn block" data-action="modal-close-reload">Kapat</button>`);
   } finally {
+    window.__exporting = false;
     try { wakeLock?.release(); } catch (_) {}
     try { audioCtx?.close(); } catch (_) {}
   }
@@ -694,6 +817,7 @@ view.addEventListener('input', (e) => {
     if (c) { const max = +el.dataset.count; c.textContent = `${el.value.length}/${max}`; c.classList.toggle('bad', el.value.length > max); }
     if (el.dataset.p.startsWith('youtube')) refreshYTWarnings();
     if (el.dataset.p === 'style' || el.dataset.p === 'aspectRatio') p.scenes.forEach((s, i) => updatePrompt(s, i));
+    if (el.dataset.p === 'quality.limitZoom') p.scenes.forEach(fillMediaInfo);
     if (el.dataset.audio && player) player.reloadAudio();
     refreshPreview();
     save();
@@ -712,6 +836,7 @@ view.addEventListener('input', (e) => {
     if (el.dataset.type === 'number' && !Number.isFinite(val)) return;
     s[el.dataset.s] = el.dataset.s === 'duration' ? Math.max(0.5, val) : val;
     updatePrompt(s, i);
+    if (el.dataset.s === 'camera' || el.dataset.s === 'cameraIntensity') fillMediaInfo(s);
     const wi = $(`[data-wordinfo="${sid}"]`);
     if (wi) wi.innerHTML = wordInfo(s);
     if (el.dataset.s === 'duration') { const td = $('#totalDur'); if (td) td.textContent = `${totalDuration(p.scenes).toFixed(1)} sn`; }
@@ -740,6 +865,16 @@ view.addEventListener('input', (e) => {
 view.addEventListener('change', async (e) => {
   const el = e.target;
   if (el.dataset.credit) { render(); return; }
+  if (el.id === 'previewQuality') { state.settings.previewQuality = el.value; save(); render(); return; }
+  if (el.id === 'expRes' || el.id === 'expFps' || el.id === 'expBitrate') {
+    const cur = exportSettings();
+    const next = { res: Number($('#expRes').value), fps: Number($('#expFps').value), bitrate: Number($('#expBitrate').value) };
+    if (next.res !== cur.res) next.bitrate = EXPORT_PRESETS[next.res].defaultBitrate;
+    state.settings.export = next;
+    save();
+    render();
+    return;
+  }
   const action = el.dataset.actionChange;
   if (!action) return;
   const file = el.files && el.files[0];
@@ -753,13 +888,15 @@ view.addEventListener('change', async (e) => {
       const s = p.scenes.find((x) => x.id === el.dataset.sid);
       const type = file.type.startsWith('video') ? 'video' : file.type.startsWith('image') ? 'image' : /\.(mov|mp4|m4v|webm)$/i.test(file.name) ? 'video' : 'image';
       toast('Yükleniyor…');
+      // Dosya olduğu gibi (orijinal bayt, yeniden kodlama/sıkıştırma yok) saklanır.
+      const dims = await readMediaDims(file, type);
       if (s.mediaId) await store.deleteMedia(s.mediaId);
       const id = uid('md');
       await store.putMedia(id, file);
-      Object.assign(s, { mediaId: id, mediaType: type, mediaName: file.name, videoStart: 0 });
+      Object.assign(s, { mediaId: id, mediaType: type, mediaName: file.name, videoStart: 0, mediaWidth: dims.w || 0, mediaHeight: dims.h || 0, mediaSize: file.size, mediaMime: file.type || '' });
       save(true);
       render();
-      toast(type === 'video' ? '🎥 Video eklendi' : '🖼️ Görsel eklendi');
+      toast(`${type === 'video' ? '🎥 Video' : '🖼️ Görsel'} eklendi · ${dims.w || '?'}×${dims.h || '?'} · ${fmtBytes(file.size)}`, 3500);
     } else if (action === 'audio-upload') {
       await setAudio(el.dataset.kind, file);
       toast('🎵 Ses eklendi');
@@ -909,6 +1046,7 @@ document.addEventListener('click', async (e) => {
       case 'export-share': { const x = window.__lastExport; if (x) await shareFile(x.blob, x.name, project().title); break; }
       case 'export-download': { const x = window.__lastExport; if (x) download(x.blob, x.name); break; }
       case 'modal-close': closeModal(); break;
+      case 'modal-close-reload': closeModal(); render(); break;
       // --- YouTube
       case 'yt-copy': {
         const y = p.youtube;
@@ -980,6 +1118,14 @@ $('#modal').addEventListener('cancel', (e) => { if (window.__exportCtrl && !wind
 render();
 store.requestPersist();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // Yeni sürüm yayınlandığında: veriler kaydedilip sayfa bir kez yenilenir (dışa aktarma sürerken beklenir).
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    const go = () => { reloaded = true; save(true); location.reload(); };
+    if (window.__exporting) { const iv = setInterval(() => { if (!window.__exporting) { clearInterval(iv); go(); } }, 1000); } else go();
+  });
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 // Test ve hata ayıklama için

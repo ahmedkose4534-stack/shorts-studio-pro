@@ -47,6 +47,27 @@ const vidDir = path.join(OUT, 'vid');
   await pg.waitForTimeout(2500);
   await ctx.close();
 }
+// Ayrıntılı test görselleri: 2160×3840 (yüksek çözünürlük) ve 1024×1536 (ChatGPT portre boyutu)
+async function makeDetailPng(file, w, h) {
+  const pg = await browser.newPage();
+  const b64 = await pg.evaluate(([w, h]) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const x = c.getContext('2d');
+    x.fillStyle = '#0d1b2a'; x.fillRect(0, 0, w, h);
+    for (let i = 0; i < w; i += 6) { x.fillStyle = i % 12 ? '#e0e1dd' : '#ff6b35'; x.fillRect(i, h * 0.3, 2, h * 0.1); }
+    x.fillStyle = '#fff'; x.font = `${Math.round(w / 30)}px sans-serif`;
+    for (let y = 0; y < 12; y++) x.fillText('Shorts Studio Pro keskinlik testi 0123456789', 20, h * 0.5 + y * w / 26);
+    return c.toDataURL('image/png').split(',')[1];
+  }, [w, h]);
+  fs.writeFileSync(file, Buffer.from(b64, 'base64'));
+  await pg.close();
+}
+const hiResPng = path.join(OUT, 'yuksek-2160x3840.png');
+const gptPng = path.join(OUT, 'chatgpt-1024x1536.png');
+await makeDetailPng(hiResPng, 2160, 3840);
+await makeDetailPng(gptPng, 1024, 1536);
+const sha = (buf) => require('node:crypto').createHash('sha256').update(buf).digest('hex');
+
 const testVideo = fs.readdirSync(vidDir).map((f) => path.join(vidDir, f)).find((f) => f.endsWith('.webm'));
 const wav = path.join(OUT, 'voice.wav');
 const music = path.join(OUT, 'music.wav');
@@ -102,15 +123,33 @@ await step('ChatGPT JSON içe aktarma (``` bloğu ile)', async () => {
   return 'yeni proje oluşturuldu, hatalı JSON uyarı verdi';
 });
 
-await step('Görsel ve video yükleme (IndexedDB)', async () => {
-  await page.setInputFiles('.scene >> nth=0 >> input[type=file]', path.resolve('icons/icon-512.png'));
+await step('Görsel ve video yükleme: orijinal bayt, çözünürlük ve boyut gösterimi', async () => {
+  await page.setInputFiles('.scene >> nth=0 >> input[type=file]', hiResPng);
   await page.waitForSelector('.scene >> nth=0 >> img.thumb');
   await page.setInputFiles('.scene >> nth=1 >> input[type=file]', testVideo);
   await page.waitForSelector('.scene >> nth=1 >> video.thumb');
+  await page.setInputFiles('.scene >> nth=2 >> input[type=file]', gptPng);
+  await page.waitForSelector('.scene >> nth=2 >> img.thumb');
   const media = await page.evaluate(() => window.__ssp.store.listMediaMeta());
-  assert(media.length === 2, `${media.length} medya`);
+  assert(media.length === 3, `${media.length} medya`);
+  // Saklanan dosya orijinaliyle bayt bayt aynı mı? (yeniden sıkıştırma yok)
+  const stored = await page.evaluate(async () => {
+    const out = [];
+    for (const s of window.__ssp.project().scenes.slice(0, 3)) {
+      const m = await window.__ssp.store.getMedia(s.mediaId);
+      out.push(Array.from(new Uint8Array(m.data)).map((b) => String.fromCharCode(b)).join(''));
+    }
+    return out.map((x) => btoa(x));
+  });
+  assert(sha(Buffer.from(stored[0], 'base64')) === sha(fs.readFileSync(hiResPng)), '2160p görsel değişmiş');
+  assert(sha(Buffer.from(stored[2], 'base64')) === sha(fs.readFileSync(gptPng)), '1024 görsel değişmiş');
+  const info0 = await page.textContent('[data-mediainfo] >> nth=0');
+  const info2 = await page.textContent('[data-mediainfo] >> nth=2');
+  assert(/2160 × 3840/.test(info0) && /MB|KB/.test(info0) && /yeterli/.test(info0), info0);
+  assert(/1024 × 1536/.test(info2), info2);
+  await page.locator('[data-mediainfo] >> nth=0').scrollIntoViewIfNeeded();
   await shot('02-medya');
-  return media.map((m) => `${m.type} ${m.size}B`).join(', ');
+  return `orijinal baytlar korunuyor (SHA-256 eşit) · "${info0.trim()}" · "${info2.trim()}"`;
 });
 
 await step('Sahne sıralama', async () => {
@@ -174,7 +213,42 @@ await step('SRT oluşturma ve indirme', async () => {
   return `${dl.suggestedFilename()} (${srt.split('\n\n').length} satır)`;
 });
 
-await step('Video dışa aktarma (Canvas + MediaRecorder)', async () => {
+await step('Önizleme kalitesi dışa aktarmadan ayrı', async () => {
+  const dims = async () => page.evaluate(() => { const c = document.querySelector('#previewCanvas'); return `${c.width}x${c.height}`; });
+  const std = await dims();
+  await page.selectOption('#previewQuality', 'tam');
+  await page.waitForFunction(() => document.querySelector('#previewCanvas')?.width === 1080);
+  const full = await dims();
+  await page.selectOption('#previewQuality', 'hizli');
+  await page.waitForFunction(() => document.querySelector('#previewCanvas')?.width === 360);
+  await page.selectOption('#previewQuality', 'standart');
+  await page.waitForFunction(() => document.querySelector('#previewCanvas')?.width !== 360);
+  return `standart ${std} (ekran 393pt × DPR 2), tam ${full}, hızlı 360x640`;
+});
+
+async function exportAt(res, bitrate) {
+  await page.selectOption('#expRes', String(res));
+  await page.waitForSelector('#expBitrate');
+  if (bitrate) await page.selectOption('#expBitrate', String(bitrate));
+  await page.click('[data-action="export"]');
+  await page.waitForSelector('[data-action="export-download"]', { timeout: 90000 });
+  const info = await page.evaluate(() => { const x = window.__lastExport; return { size: x.blob.size, type: x.mimeType, name: x.name, w: x.width, h: x.height, mbps: x.mbps, fps: x.fps }; });
+  return info;
+}
+
+await step('1080p dışa aktarma: gerçek 1080×1920, 30 FPS, 14 Mbps hedef', async () => {
+  const info = await exportAt(1080, 14);
+  await shot('04b-1080p');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-action="export-download"]')]);
+  await dl.saveAs(path.join(OUT, dl.suggestedFilename()));
+  assert(info.w === 1080 && info.h === 1920, `${info.w}x${info.h}`);
+  assert(info.fps === 30, `fps ${info.fps}`);
+  await page.click('[data-action="modal-close-reload"]');
+  await page.waitForSelector('#previewCanvas');
+  return `${info.name} · ${info.w}x${info.h} · ${info.fps} FPS · ölçülen ${info.mbps.toFixed(1)} Mbps · ${(info.size / 1048576).toFixed(1)} MB`;
+});
+
+await step('Video dışa aktarma 720p (Canvas + MediaRecorder)', async () => {
   await page.selectOption('#expRes', '720');
   await page.click('[data-action="export"]');
   await page.waitForSelector('[data-action="export-download"]', { timeout: 60000 });
@@ -193,7 +267,7 @@ await step('Video dışa aktarma (Canvas + MediaRecorder)', async () => {
     return { w: v.videoWidth, h: v.videoHeight };
   });
   assert(tracks.w === 720 && tracks.h === 1280, JSON.stringify(tracks));
-  await page.click('[data-action="modal-close"]');
+  await page.click('[data-action="modal-close-reload"]');
   return `${info.name} · ${info.type} · ${(info.size / 1024).toFixed(0)} KB · ${tracks.w}x${tracks.h}`;
 });
 
@@ -260,7 +334,7 @@ await step('JSON yedek: dışa aktar → sıfırla → geri yükle (medya dahil)
   await page.setInputFiles('input[data-action-change="backup-import"]', f);
   await page.waitForFunction((n) => window.__ssp.state.projects.length === n, before);
   const media = await page.evaluate(() => window.__ssp.store.listMediaMeta());
-  assert(media.length >= 4, `${media.length} medya geri geldi`);
+  assert(media.length >= 5, `${media.length} medya geri geldi`);
   await page.waitForTimeout(300);
   await shot('08-yedek');
   return `${before} proje, ${media.length} medya dosyası geri yüklendi (${(fs.statSync(f).size / 1024).toFixed(0)} KB)`;
@@ -272,6 +346,32 @@ await step('Sayfa yenilenince veriler korunuyor', async () => {
   const n = await page.evaluate(() => window.__ssp.state.projects.length);
   assert(n >= 3, `${n}`);
   return `${n} proje`;
+});
+
+await step('v1.0 verileri güncellemeden sonra korunuyor', async () => {
+  const ctx2 = await browser.newContext({ viewport: { width: 393, height: 852 } });
+  const p2 = await ctx2.newPage();
+  await p2.goto(BASE);
+  await p2.waitForSelector('.scene');
+  // v1.0 biçiminde veri yaz: quality ve medya çözünürlük alanları yok
+  await p2.evaluate(async (b64) => {
+    const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    await window.__ssp.store.putMedia('md_eski', new File([u], 'eski.png', { type: 'image/png' }));
+    const st = JSON.parse(JSON.stringify(window.__ssp.state));
+    const pr = st.projects[0];
+    delete pr.quality;
+    Object.assign(pr.scenes[0], { mediaId: 'md_eski', mediaType: 'image', mediaName: 'eski.png' });
+    for (const k of ['mediaWidth', 'mediaHeight', 'mediaSize', 'mediaMime']) delete pr.scenes[0][k];
+    pr.title = 'Eski projem';
+    localStorage.setItem('ssp:v1', JSON.stringify(st));
+  }, fs.readFileSync(gptPng).toString('base64'));
+  await p2.reload();
+  await p2.waitForSelector('.scene >> nth=0 >> img.thumb');
+  await p2.waitForFunction(() => /1024 × 1536/.test(document.querySelector('[data-mediainfo]')?.textContent || ''));
+  const r = await p2.evaluate(() => ({ title: window.__ssp.project().title, q: window.__ssp.project().quality, s: window.__ssp.project().scenes[0] }));
+  await ctx2.close();
+  assert(r.title === 'Eski projem' && r.s.mediaId === 'md_eski' && r.q.limitZoom === true, JSON.stringify(r).slice(0, 120));
+  return `proje ve medya duruyor, çözünürlük sonradan okundu (${r.s.mediaWidth}×${r.s.mediaHeight}, ${r.s.mediaSize} B)`;
 });
 
 await step('Konsol hatası yok', async () => {

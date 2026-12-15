@@ -1,8 +1,53 @@
 // Canvas tabanlı sahne birleştirici, önizleme ve dışa aktarma.
-import { sceneAtTime, cameraTransform, coverRect, buildCaptionCues, cueAtTime, totalDuration } from './core.js';
+import { sceneAtTime, cameraTransform, coverRect, buildCaptionCues, cueAtTime, totalDuration, maxCameraScale, effectiveIntensity } from './core.js';
 import { mediaURL, getMedia } from './store.js';
 
 const HUES = [218, 265, 150, 25, 330, 190];
+
+function makeCanvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+}
+
+/** iOS Safari, kullanılmayan canvas belleğini ancak boyutu sıfırlanınca hemen bırakır. */
+export function releaseCanvas(c) {
+  if (c && c.width !== undefined) { c.width = 0; c.height = 0; }
+}
+
+/**
+ * Büyük görseli, çıkış için gereken boyuta yüksek kaliteyle bir kez küçültür (adım adım yarılayarak).
+ * Kaynak zaten gerekenden küçükse orijinal kullanılır: hiçbir zaman gereksiz küçültme veya JPEG sıkıştırması yapılmaz.
+ * Bu hem titremeyi/kırçılları azaltır hem de iPhone'da her karede dev görseli ölçekleme maliyetini ve belleği düşürür.
+ */
+export function prepareImage(img, outW, outH, maxScale) {
+  const sw = img.naturalWidth || img.width;
+  const sh = img.naturalHeight || img.height;
+  const cover = Math.max(outW / sw, outH / sh);
+  const need = Math.min(1, cover * maxScale * 1.05); // kaynak üzerinde gereken oran
+  if (need >= 0.95) return { el: img, w: sw, h: sh, prepared: false };
+  let tw = Math.round(sw * need);
+  let th = Math.round(sh * need);
+  let src = img, cw = sw, ch = sh, tmp = null;
+  while (cw / 2 >= tw * 1.0001 && ch / 2 >= th) {
+    const nw = Math.round(cw / 2), nh = Math.round(ch / 2);
+    const c = makeCanvas(nw, nh);
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = true;
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(src, 0, 0, nw, nh);
+    if (tmp) releaseCanvas(tmp);
+    tmp = c; src = c; cw = nw; ch = nh;
+  }
+  const out = makeCanvas(tw, th);
+  const ox = out.getContext('2d');
+  ox.imageSmoothingEnabled = true;
+  ox.imageSmoothingQuality = 'high';
+  ox.drawImage(src, 0, 0, tw, th);
+  if (tmp) releaseCanvas(tmp);
+  return { el: out, w: tw, h: th, prepared: true };
+}
 
 /** Tarayıcının video dışa aktarma yeteneklerini algılar (hiçbir şeyi varsaymaz). */
 export function detectCapabilities() {
@@ -127,8 +172,9 @@ export class AudioMixer {
 
 /** Sahneleri bir canvas üzerine çizer. */
 export class Composer {
-  constructor(canvas, project) {
+  constructor(canvas, project, opts = {}) {
     this.canvas = canvas;
+    this.maxPrepScale = opts.maxPrepScale || 1.4;
     this.ctx = canvas.getContext('2d');
     this.project = project;
     this.media = new Map(); // sceneId -> {type, el}
@@ -172,10 +218,25 @@ export class Composer {
         img.decoding = 'async';
         img.src = url;
         try { await img.decode(); } catch (_) { await new Promise((r) => { img.onload = r; img.onerror = r; }); }
-        this.media.set(s.id, { type: 'image', el: img });
+        const srcW = img.naturalWidth, srcH = img.naturalHeight;
+        if (!srcW || !srcH) return;
+        const maxScale = Math.max(maxCameraScale(s.camera, Math.max(1, s.cameraIntensity ?? 1)), maxCameraScale('zoom-in', 2)) ;
+        const prep = prepareImage(img, this.canvas.width, this.canvas.height, Math.min(maxScale, this.maxPrepScale));
+        if (prep.prepared) img.removeAttribute('src');
+        this.media.set(s.id, { type: 'image', el: prep.el, srcW, srcH, w: prep.w, h: prep.h, prepared: prep.prepared });
       }
     });
     await Promise.all(jobs);
+  }
+
+  /** Yaklaşık görüntü belleği (bayt): canvas + hazırlanmış görseller + video kareleri. */
+  memoryEstimate() {
+    let b = this.canvas.width * this.canvas.height * 4;
+    for (const m of this.media.values()) {
+      if (m.type === 'image') b += m.w * m.h * 4;
+      else b += (m.el.videoWidth || 1080) * (m.el.videoHeight || 1920) * 4 * 3; // birkaç çözülmüş kare
+    }
+    return b;
   }
 
   videoElements() {
@@ -230,7 +291,11 @@ export class Composer {
     const cur = sceneAtTime(scenes, Math.min(t, this.duration - 0.0001));
     const s = cur.scene;
     const m = this.media.get(s.id);
-    const cam = cameraTransform(s.camera, cur.progress, s.cameraIntensity);
+    const limit = this.project.quality?.limitZoom !== false;
+    const k = m && m.type === 'image' ? effectiveIntensity(s.camera, s.cameraIntensity ?? 1, m.srcW, m.srcH, W, H, limit) : s.cameraIntensity;
+    const cam = cameraTransform(s.camera, cur.progress, k);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     ctx.save();
     ctx.translate(W / 2 + cam.dx * W, H / 2 + cam.dy * H);
@@ -239,8 +304,8 @@ export class Composer {
     let drawn = false;
     if (m) {
       const el = m.el;
-      const sw = m.type === 'video' ? el.videoWidth : el.naturalWidth;
-      const sh = m.type === 'video' ? el.videoHeight : el.naturalHeight;
+      const sw = m.type === 'video' ? el.videoWidth : m.w;
+      const sh = m.type === 'video' ? el.videoHeight : m.h;
       if (sw && sh && (m.type !== 'video' || el.readyState >= 2)) {
         const r = coverRect(sw, sh, W, H);
         try { ctx.drawImage(el, r.x, r.y, r.w, r.h); drawn = true; } catch (_) {}
@@ -368,6 +433,8 @@ export class Composer {
   destroy() {
     for (const m of this.media.values()) {
       if (m.type === 'video') { try { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); } catch (_) {} }
+      else if (m.prepared) releaseCanvas(m.el);
+      else { try { m.el.removeAttribute('src'); } catch (_) {} }
     }
     this.media.clear();
   }
@@ -376,7 +443,7 @@ export class Composer {
 /** Önizleme oynatıcısı. */
 export class Player {
   constructor(canvas, project, onTime) {
-    this.composer = new Composer(canvas, project);
+    this.composer = new Composer(canvas, project, { maxPrepScale: 1.4 });
     this.composer.onNeedRedraw = () => { if (!this.playing) this.composer.draw(this.t); };
     this.t = 0;
     this.playing = false;
@@ -447,13 +514,16 @@ export class Player {
  * Safari (iOS 14.5+) MediaRecorder ile MP4 (H.264/AAC) üretir; Chrome sürümüne göre MP4 veya WebM üretir.
  * audioCtx kullanıcı dokunuşu içinde oluşturulup verilmelidir (iOS kısıtı).
  */
-export async function exportVideo(project, { canvas, audioCtx, fps = 30, bitrate = 8_000_000, onProgress = () => {}, signal } = {}) {
+export async function exportVideo(project, { canvas, audioCtx, width = 1080, height = 1920, fps = 30, bitrate = 14_000_000, onProgress = () => {}, onReady = () => {}, signal } = {}) {
   const caps = detectCapabilities();
   if (!caps.canvasCaptureStream) throw new Error('Bu tarayıcı canvas.captureStream desteklemiyor; video dışa aktarılamaz.');
   if (!caps.mediaRecorder) throw new Error('Bu tarayıcı MediaRecorder desteklemiyor; video dışa aktarılamaz.');
   const mimeType = caps.mediaRecorderMimes[0] || '';
-  const composer = new Composer(canvas, project);
+  canvas.width = width;
+  canvas.height = height;
+  const composer = new Composer(canvas, project, { maxPrepScale: 1.4 });
   await composer.load();
+  onReady({ memory: composer.memoryEstimate(), mimeType });
   const duration = composer.duration;
   if (!duration) throw new Error('Projede süre yok. Önce sahne ekleyin.');
 
@@ -493,14 +563,20 @@ export async function exportVideo(project, { canvas, audioCtx, fps = 30, bitrate
   if (mixer && mixer.hasAudio) mixer.start(0, duration);
   const t0 = performance.now();
   let aborted = false;
+  let lastFrame = -1;
   await new Promise((resolve) => {
     const tick = () => {
       if (signal?.aborted) { aborted = true; resolve(); return; }
       const t = (performance.now() - t0) / 1000;
       if (t >= duration) { composer.draw(duration - 0.001); resolve(); return; }
       composer.syncVideos(t, true);
-      composer.draw(t);
-      onProgress(t / duration, t);
+      // Ekran 60 Hz olsa da yalnızca hedef kare hızında çiz: iPhone'da işlemci/ısı yükünü yarıya indirir.
+      const frame = Math.floor(t * fps);
+      if (frame !== lastFrame) {
+        lastFrame = frame;
+        composer.draw(t);
+        if (frame % 15 === 0) onProgress(t / duration, t);
+      }
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -515,5 +591,5 @@ export async function exportVideo(project, { canvas, audioCtx, fps = 30, bitrate
   const type = (rec.mimeType || mimeType || 'video/webm').split(';')[0];
   const blob = new Blob(chunks, { type });
   onProgress(1, duration);
-  return { blob, mimeType: rec.mimeType || mimeType, ext: type.includes('mp4') ? 'mp4' : 'webm', duration };
+  return { blob, mimeType: rec.mimeType || mimeType, ext: type.includes('mp4') ? 'mp4' : 'webm', duration, width, height, fps, targetBitrate: bitrate };
 }
