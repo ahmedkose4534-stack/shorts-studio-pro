@@ -1,0 +1,62 @@
+{
+  "title": "What If Every Human Suddenly Disappeared?",
+  "language": "en",
+  "aspectRatio": "9:16",
+  "targetDuration": 31.5,
+  "style": "cinematic, photorealistic, sci-fi documentary, moody color grade",
+  "scenes": [
+    {
+      "title": "The Vanishing",
+      "duration": 7,
+      "narration": "What if, in a single heartbeat, every human on Earth simply vanished?",
+      "visual": "Empty Times Square at dusk, giant billboards still glowing, abandoned cars frozen mid-street, loose papers drifting in the wind, no people anywhere.",
+      "flowPrompt": "An eerily empty Times Square at dusk. Giant digital billboards still glow and flicker, abandoned yellow taxis and cars sit frozen mid-intersection with doors open, newspapers drift across the asphalt in the wind. Not a single person anywhere. Cold blue hour light mixed with neon reflections on wet pavement.",
+      "camera": "zoom-in",
+      "onScreenText": "DAY 0",
+      "sfx": "distant wind, buzzing neon signs, a car alarm fading out"
+    },
+    {
+      "title": "Lights Out",
+      "duration": 8,
+      "narration": "Within hours, power plants fail. For the first time in a century, the cities go dark.",
+      "visual": "Aerial night view of a megacity, lights blinking out block by block until only moonlight remains.",
+      "flowPrompt": "High aerial night shot over a vast megacity skyline. City lights shut off block by block in waves, spreading outward until the whole city is dark and only cold moonlight outlines the skyscrapers. Clouds drift slowly overhead.",
+      "camera": "zoom-out",
+      "onScreenText": "48 HOURS",
+      "sfx": "deep electrical hum powering down, then silence"
+    },
+    {
+      "title": "Nature Returns",
+      "duration": 8,
+      "narration": "Within years, nature takes back the streets. Roots crack the asphalt, and wolves roam silent highways.",
+      "visual": "Overgrown multi-lane highway, rusted cars covered in vines, trees breaking through asphalt, a grey wolf walking between the cars.",
+      "flowPrompt": "A wide multi-lane city highway overgrown with wild grass and young trees breaking through cracked asphalt. Rusted abandoned cars are wrapped in vines. A lone grey wolf walks calmly between the cars toward the camera. Golden morning light, mist, birds flying.",
+      "camera": "pan-right",
+      "onScreenText": "20 YEARS",
+      "sfx": "birdsong, rustling leaves, soft wolf footsteps"
+    },
+    {
+      "title": "Our Last Footprint",
+      "duration": 8.5,
+      "narration": "In a thousand years, our cities are forests. The last proof we ever existed... waits on the Moon.",
+      "visual": "Forest covering the skeletal ruins of skyscrapers, camera rises to the Moon where an old flag and astronaut footprints remain.",
+      "flowPrompt": "Dense forest swallowing the skeletal, moss-covered ruins of skyscrapers. The camera rises above the canopy into the night sky toward a bright full Moon, then a close view of the lunar surface: astronaut bootprints and a faded flag, untouched and silent, Earth glowing in the black sky behind.",
+      "camera": "pan-up",
+      "onScreenText": "1,000 YEARS",
+      "sfx": "swelling cinematic drone, then total silence"
+    }
+  ],
+  "youtube": {
+    "title": "What If Every Human Suddenly Disappeared? 🌍",
+    "description": "What would happen to Earth if every human vanished in an instant? From dark cities to wolves on highways — here is what the planet would look like after us.\n\nSubscribe for more \"What If\" sci-fi documentaries.",
+    "hashtags": [
+      "#Shorts",
+      "#WhatIf",
+      "#SciFi",
+      "#Earth",
+      "#Documentary",
+      "#Space",
+      "#Science"
+    ]
+  }
+}
